@@ -1,0 +1,295 @@
+*
+Initialization
+```{r} 
+# Load libraries
+library(tidyverse)      # Includes dplyr, ggplot2, readr, etc.
+library(compositions)   # For compositional data analysis
+library(stats)          # Base R stats functions
+library(ggpubr)         # For publication-ready plots
+library(knitr)          # For better data display
+library(kableExtra)   
+library(mixOmics)
+
+# can still reuse incase users use other datasets
+studies <- c(
+  "HMP_2019_t2d",
+  "KarlssonFH_2013",
+  "LiJ_2014",
+  "YuJ_2015",
+  "FengQ_2015",
+  "QinJ_2012",
+  "SankaranarayananK_2015"
+)
+metadata <- list()
+rawdata <- list()
+for (study in studies) {
+  metadata[[study]] <- read.csv(
+    paste0("RawData/", study, ".relative_abundance_metadata.csv"),
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+  
+  rawdata[[study]] <- read.csv(
+    paste0("RawData/", study, ".relative_abundance_rawdata.csv"),
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+}
+
+```
+
+
+Label data function
+```{r}
+label_data <- function(rawdata, metadata) {
+  # Extract feature (taxa) names
+  taxa_lst <- rawdata$FeatureID
+  raw_matrix <- as.matrix(rawdata[ , !(names(rawdata) %in% "FeatureID")])
+
+  # Transpose and set colnames
+  rawdata_v1 <- t(raw_matrix)
+  rawdata_v1 <- as.data.frame(rawdata_v1, stringsAsFactors = FALSE)
+  colnames(rawdata_v1) <- taxa_lst
+
+  # Add unique_id as a column
+  rawdata_v1$unique_id <- rownames(rawdata_v1)
+
+  # Make sure metadata has properly named unique_id column
+  if (colnames(metadata)[1] == "") {
+    colnames(metadata)[1] <- "unique_id"
+  }
+
+  # Subset metadata
+  metadata_subset <- metadata[ , c("unique_id", "disease"), drop = FALSE]
+
+  # Merge on unique_id
+  merged_data <- merge(rawdata_v1, metadata_subset, by = "unique_id", all.y = TRUE)
+
+
+  merged_data$unique_id <- NULL  # only if it's present
+
+  return(merged_data)
+}
+
+```
+Take sample function
+```{r}
+take_sample <- function(data) {
+  # Standardize disease labels
+  data$disease <- ifelse(grepl("T2D", data$disease), "T2D",
+                         ifelse(grepl("healthy", data$disease), "healthy", data$disease))
+  
+  # Filter for T2D and healthy
+  data <- subset(data, disease %in% c("T2D", "healthy"))
+  
+  return(data)
+}
+```
+
+Testing Label data function. Dimensions same as python
+```{r}
+sampled_list <- list()
+
+for (study in studies) {
+  cat("\n====================\n")
+  cat("Study:", study, "\n")
+  cat("====================\n")
+  
+  labeled_data <- label_data(rawdata[[study]], metadata[[study]])
+  sampled <- take_sample(labeled_data)
+  
+  # Save to list
+  sampled_list[[study]] <- sampled
+  
+  # Print info
+  cat("Dimensions: ", dim(sampled)[1], "rows x", dim(sampled)[2], "cols\n")
+  cat("Sample preview:\n")
+  print(head(sampled))
+  cat("Last two columns sample:\n")
+  print(head(sampled[ , (ncol(sampled)-1):ncol(sampled)]))
+}
+```
+
+Removing low counts and find union
+```{r}
+low_counts_rm <- function(data, percent=0.0001)  {
+    keep.otu = which(colSums(data)*100/(sum(colSums(data))) > percent)
+    data.filter = data[,keep.otu]
+    return(list(data.filter = data.filter, keep.otu = keep.otu))
+}
+
+split_processing_single <- function(data, study, thres = 0.0001) {
+  library(dplyr)
+
+  # Split by disease
+  data_hea <- data %>% filter(disease == "healthy")
+  data_t2d <- data %>% filter(disease == "T2D")
+
+  # Convert all except last 2 cols to numeric
+  cols_to_convert <- 1:(ncol(data_hea) - 2)
+  data_hea[, cols_to_convert] <- lapply(data_hea[, cols_to_convert], function(x) as.numeric(as.character(x)))
+  data_t2d[, cols_to_convert] <- lapply(data_t2d[, cols_to_convert], function(x) as.numeric(as.character(x)))
+
+  ## no need to apply offset here
+  # Apply offset (+1)
+  data_hea_offset <- data_hea[, cols_to_convert] + 1
+  data_t2d_offset <- data_t2d[, cols_to_convert] + 1
+
+  # Run low count removal
+  data_heainfo <- low_counts_rm(data_hea_offset, thres)
+  data_t2dinfo <- low_counts_rm(data_t2d_offset, thres)
+
+  # Union of kept OTUs (column indices)
+  Union_taxa <- union(data_heainfo[[2]], data_t2dinfo[[2]])
+
+  # Convert full dataset (original) to numeric + offset
+  data_main <- data
+  data_main[, cols_to_convert] <- lapply(data_main[, cols_to_convert], function(x) as.numeric(as.character(x)))
+  data_main[, cols_to_convert] <- data_main[, cols_to_convert] + 1
+
+  # Slice final data by kept OTUs
+  data_v1 <- data_main[, Union_taxa, drop = FALSE]
+
+  # Add metadata columns
+  data_v1$study <- study
+  data_v1$disease <- data$disease
+
+  return(data_v1)
+}
+
+
+```
+Testing low counts and find union
+
+```{r}
+
+# Initialize list to store processed results
+processed_list <- list()
+
+# Run split_processing_single on each sampled dataset
+for (study in names(sampled_list)) {
+  cat("\n====================\n")
+  cat("Study:", study, "\n")
+  cat("====================\n")
+  
+  # Apply your processing function
+  processed <- split_processing_single(sampled_list[[study]], study, 0.0001)
+  
+  # Save to processed_list
+  processed_list[[study]] <- processed
+  
+  # Print output info
+  cat("Dimensions:", dim(processed)[1], "rows x", dim(processed)[2], "cols\n")
+  
+  cat("Sample preview:\n")
+  print(head(processed))
+  
+  cat("Last two columns sample:\n")
+  print(head(processed[, (ncol(processed) - 1):ncol(processed)]))
+}
+
+
+```
+
+MixOmics CLR transformation
+```{r}
+
+clr_trans <- function(data, last_ver_data, study_name) {
+
+  # Remove metadata columns 
+  data_numeric <- data[, !(colnames(data) %in% c("disease", "study"))]
+  # Apply CLR transformation (after log1p in original processing)
+  data_clr <- logratio.transfo(as.matrix(data_numeric), logratio = 'CLR', offset = 0)
+# need to convert for clr class to matrix class
+class(data_clr) <- "matrix"
+  df_clr <- as.data.frame(data_clr)
+  df_clr$disease <- last_ver_data$disease
+  df_clr$study <- study_name
+  View(df_clr)
+  print(dim(df_clr))
+  return(df_clr)
+
+}
+```
+Testing CLR transformation
+* need to compare actual data with python, compare col sums and row sums, find the difference of sums
+```{r}
+# Save R clr results to csv for comparision
+
+for (study in names(processed_list)) {
+  
+  # Retrieve inputs
+  processed <- processed_list[[study]]
+  sampled <- sampled_list[[study]]
+  
+  # Apply clr transformation
+  # sanitise column names so they are csv safe
+
+  clr_result <- clr_trans(processed, sampled, study)
+  print("dimensions of clr result")
+  print(dim(clr_result))
+
+  out_path <- file.path("R_clr_results", paste0("clr_", study, "_R.csv"))
+write.csv(clr_result, out_path, row.names = TRUE)
+ 
+}
+
+
+```
+```{r}
+# checking column sums
+
+# Load CSVs
+python_df <- read.csv("python_clr results/feng_data_fv_clr.csv")
+View(python_df)
+r_df_raw <- read.csv("R_clr_results/clr_FengQ_2015_R.csv")
+# R CSV has an empty index column — drop it
+if (colnames(r_df_raw)[1] == "X") {
+  r_df <- r_df_raw[, -1]
+} else {
+  r_df <- r_df_raw
+}
+rownames(r_df) <- rownames(python_df)  # assume same row order for now
+
+# Check column names match (order agnostic)
+python_cols <- colnames(python_df)
+r_cols <- colnames(r_df)
+
+if (!setequal(python_cols, r_cols)) {
+  stop("Column names don't match between CSVs!")
+}
+
+# Align columns by name (make order same)
+r_df <- r_df[, python_cols]
+View(r_df)
+# Calculate column sums, exlcude study and disease columns
+python_sums <- colSums(python_df[, 1:(ncol(python_df)-2)], na.rm = TRUE)
+r_sums <- colSums(r_df[, 1:(ncol(r_df) - 2)], na.rm = TRUE)
+
+# Calculate difference
+diff_sums <- python_sums - r_sums
+
+# Filter small differences (< 1e-6) to zero for float noise
+diff_sums[abs(diff_sums) < 1e-6] <- 0
+
+# Build result table
+diff_table <- data.frame(
+  column = python_cols[1:(length(python_cols) - 2)],
+  python_sum = python_sums,
+  r_sum = r_sums,
+  difference = diff_sums
+)
+
+# Sort by absolute difference descending
+diff_table <- diff_table[order(abs(diff_table$difference), decreasing = TRUE), ]
+
+print(diff_table)
+if (all(diff_table$difference == 0)) {
+  print("All differences are zero")
+} else {
+  print("Differences found")
+}
+
+```
+
+

@@ -1,0 +1,257 @@
+```{r}
+# Load libraries
+library(tidyverse)      # Includes dplyr, ggplot2, readr, etc.
+library(compositions)   # For compositional data analysis
+library(stats)          # Base R stats functions
+library(ggpubr)         # For publication-ready plots
+library(knitr)          # For better data display
+library(kableExtra)   
+```
+```{r}
+# List of dataset prefixes
+studies <- c(
+  "HMP_2019_t2d",
+  "KarlssonFH_2013",
+  "LiJ_2014",
+  "YuJ_2015",
+  "FengQ_2015",
+  "QinJ_2012",
+  "SankaranarayananK_2015"
+)
+
+# Initialize named lists to store metadata and rawdata
+metadata <- list()
+rawdata <- list()
+
+# Loop through each study and read the files
+for (study in studies) {
+  metadata[[study]] <- read.csv(paste0("RawData/", study, ".relative_abundance_metadata.csv"))
+  rawdata[[study]]   <- read.csv(paste0("RawData/", study, ".relative_abundance_rawdata.csv"))
+}
+
+
+```
+```{r}
+label_data <- function(rawdata, metadata) {
+  # Extract feature names
+  taxa_lst <- rawdata$FeatureID
+  #print(colnames(rawdata))                
+  # Transpose rawdata (excluding FeatureID)
+  raw_matrix <- as.matrix(rawdata[ , !(names(rawdata) %in% "FeatureID")])
+  rawdata_v1 <- t(raw_matrix)
+  rawdata_v1 <- as.data.frame(rawdata_v1, stringsAsFactors = FALSE)
+  #print(rownames(rawdata_v1)) 
+  print(setdiff(rownames(rawdata_v1), colnames(rawdata)))
+
+  #View(rawdata_v1)
+  colnames(rawdata_v1) <- taxa_lst
+  #convert rownames to id column X
+  rawdata_v1$X <- rownames(rawdata_v1)
+  
+  # remove the redundant first row
+  rawdata_v1 <- rawdata_v1[-1,]
+  #View(head(rawdata_v1))
+metadata_subset <- metadata[ , c("X", "disease"), drop = FALSE]
+#View(metadata_subset)
+  # Merge by rownames
+#print(head(rownames(rawdata_v1)))
+#print(head(metadata$subject_id))
+
+
+ merged_data <- merge(rawdata_v1, metadata_subset, by = "X", all.y = TRUE)
+  
+   merged_data$subject_id <- NULL
+#print(identical(trimws(rawdata_v1$X[1]), trimws(metadata$X[1])))
+     # print(rawdata_v1$X[1])
+     # print(metadata$X[1])
+
+
+  return(merged_data)
+}
+```
+
+
+``` {R}
+take_sample <- function(data) {
+  # Standardize disease labels
+  data$disease <- ifelse(grepl("T2D", data$disease), "T2D",
+                         ifelse(grepl("healthy", data$disease), "healthy", data$disease))
+  
+  # Filter for T2D and healthy
+  data <- subset(data, disease %in% c("T2D", "healthy"))
+  
+  return(data)
+}
+```
+```{r}
+labeled_data_hmp   <-label_data(rawdata[["HMP_2019_t2d"]], metadata[["HMP_2019_t2d"]])
+View(head(labeled_data_hmp))
+sampled <- take_sample(labeled_data_hmp)
+View(head(sampled))
+
+```
+```{r}
+
+low_counts_rm <- function(data, thres = 0.0001) {
+  View(data)
+  library(mixOmics)
+  data.offset <- data
+  View(data.offset)
+  data.offset <- data.offset + 1 # apply offset
+  sum(which(data.offset == 0))
+    keep.otu = which(colSums(data)*100/(sum(colSums(data_offset))) > percent)
+    
+    data.filter = data[,keep.otu]
+    dim(data.offset)
+    return(list(data.filter = data.filter, keep.otu = keep.otu))
+}
+
+split_processing_single <- function(data, study, thres = 0.01) {
+  library(dplyr)
+  print(head(data))
+  # Split by disease
+  data_hea <- data %>% filter(disease == "healthy")
+  data_t2d <- data %>% filter(disease == "T2D")
+
+  print(data_head)
+
+  # Remove low counts (you'll need to define low_counts_rm in R)
+  data_heainfo <- low_counts_rm(data_hea, thres)
+  data_t2dinfo <- low_counts_rm(data_t2d, thres)
+  
+  # Union of taxa
+  Union_taxa <- union(data_heainfo[[2]], data_t2dinfo[[2]])
+  
+  # Filter original data
+  data_v1 <- data[, Union_taxa]
+  data_v1 <- data_v1 %>% mutate(across(everything(), as.numeric))
+# Try to add 'study' column
+data_v1 <- tryCatch({
+  data_v1$study <- study
+  data_v1
+}, error = function(e) {
+  # If error occurs, return data_v1 unchanged
+  data_v1
+})
+
+# Add 'disease' column
+data_v1$disease <- data$disease
+
+# Reset row names
+rownames(data_v1) <- NULL
+
+# Return result
+return(data_v1)
+}
+```
+```{r}
+
+# Step 2: Label the data
+labeled_data <- label_data(rawdata[["FengQ_2015"]],metadata[["FengQ_2015"]])
+View(head(labeled_data))
+
+#Step 3: Take a sample
+feng_data_raw1 <- take_sample(labeled_data)
+dim(feng_data_raw1)
+head(feng_data_raw1)
+```
+```{r}
+
+#View(rawdata[["HMP_2019_t2d"]])
+#View(head(labeled_data_hmp))
+#hmp_data <- split_processing_single(data = hmp_data_raw1, study = "hmp2019", thres = 0.0001)
+#hmp_data_fv <- clr_trans(hmp_data, hmp_data_raw1, "hmp2019")
+```
+
+```{r}
+library(compositions)
+#use mixomics functions instead
+clr_trans <- function(data, last_ver_data, study_name) {
+  # Remove metadata columns if present
+  data <- data[ , !(names(data) %in% c("disease", "study"))]
+  
+  # Add pseudocount to avoid log(0)
+  data <- data + 1
+  
+  # Apply closure to normalize rows to sum to 1
+  data_closed <- compositions::clo(data)
+  
+  # Apply CLR transformation
+  data_clr <- compositions::clr(data_closed)
+  
+  # Convert to data frame and restore column names
+  data_clr_df <- as.data.frame(data_clr)
+  colnames(data_clr_df) <- colnames(data)
+  
+  # Add metadata back
+  data_clr_df$disease <- last_ver_data$disease
+  data_clr_df$study <- study_name
+  
+  # Reset row names
+  rownames(data_clr_df) <- NULL
+  
+  return(data_clr_df)
+}
+```
+```{r}
+
+karl_data_raw1 =  take_sample(label_data(rawdata[["KarlssonFH_2013"]],metadata[["KarlssonFH_2013"]]))
+karl_data <- split_processing_single(data = karl_data_raw1, study = 'karl2013', thres = 0.0001)
+karl_data_fv = clr_trans(karl_data, karl_data_raw1, 'karl2013')
+
+
+```
+```{r}
+
+```
+
+
+
+
+```{r}
+# 🧪 Apply label_data and take_sample for each study with correct variable names
+hmp_data_raw1   <- take_sample(label_data(rawdata[["HMP_2019_t2d"]], metadata[["HMP_2019_t2d"]]))
+karl_data_raw1  <- take_sample(label_data(rawdata[["KarlssonFH_2013"]], metadata[["KarlssonFH_2013"]]))
+lij_data_raw1   <- take_sample(label_data(rawdata[["LiJ_2014"]], metadata[["LiJ_2014"]]))
+yuj_data_raw1   <- take_sample(label_data(rawdata[["YuJ_2015"]], metadata[["YuJ_2015"]]))
+feng_data_raw1  <- take_sample(label_data(rawdata[["FengQ_2015"]], metadata[["FengQ_2015"]]))
+qin_data_raw1   <- take_sample(label_data(rawdata[["QinJ_2012"]], metadata[["QinJ_2012"]]))
+sank_data_raw1  <-take_sample(label_data(rawdata[["SankaranarayananK_2015"]], metadata[["SankaranarayananK_2015"]]))
+
+# Process each dataset
+hmp_data <- split_processing_single(data = hmp_data_raw1, study = "hmp2019", thres = 0.0001)
+
+karl_data <- split_processing_single(data = karl_data_raw1, study = "karl2013", thres = 0.0001)
+lij_data <- split_processing_single(data = lij_data_raw1, study = "lij2014", thres = 0.0001)
+yuj_data <- split_processing_single(data = yuj_data_raw1, study = "yuj2015", thres = 0.0001)
+feng_data <- split_processing_single(data = feng_data_raw1, study = "feng2015", thres = 0.0001)
+sank_data <- split_processing_single(data = sank_data_raw1, study = "sank2015", thres = 0.0001)
+qin_data <- split_processing_single(data = qin_data_raw1, study = "qin2012", thres = 0.0001)
+
+# Apply CLR transformation
+hmp_data_fv <- clr_trans(hmp_data, hmp_data_raw1, "hmp2019")
+karl_data_fv <- clr_trans(karl_data, karl_data_raw1, "karl2013")
+lij_data_fv <- clr_trans(lij_data, lij_data_raw1, "lij2014")
+yuj_data_fv <- clr_trans(yuj_data, yuj_data_raw1, "yuj2015")
+feng_data_fv <- clr_trans(feng_data, feng_data_raw1, "feng2015")
+sank_data_fv <- clr_trans(sank_data, sank_data_raw1, "sank2015")
+qin_data_fv <- clr_trans(qin_data, qin_data_raw1, "qin2012")
+
+# Combine selected datasets
+#inte_data <- dplyr::bind_rows(hmp_data_fv, karl_data_fv, lij_data_fv, yuj_data_fv, feng_data_fv)
+
+```
+
+```{r}
+# feng_data_fv <- clr_trans(feng_data, feng_data_raw1, 'feng2015')
+# print(dim(feng_data_fv))
+# View(feng_data_fv)
+# print(feng_data_fv$`Christensenella hongkongensis`)
+```
+
+
+
+
+
+
+
